@@ -33,14 +33,8 @@ def chart_view(request):
             previous_time = None
 
             for row in reader:
-                dt = datetime.fromisoformat(
-                    row["time"].replace("Z", "+00:00")
-                )
-
-                if dt.tzinfo is None:
-                    dt = dt.replace(tzinfo=timezone.utc)
-
-                timestamp = int(dt.timestamp())
+                timestamp_ms = int(row["time"])
+                timestamp = timestamp_ms // 1000
 
                 candle = {
                     "time": timestamp,
