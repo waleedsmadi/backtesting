@@ -13,25 +13,10 @@ from zoneinfo import ZoneInfo
 
 UTC = timezone.utc
 
-REQUIRED_COLUMNS = {
-    "time",
-    "open",
-    "high",
-    "low",
-    "close",
-}
 
-COLUMN_ALIASES = {
-    "time": {
-        "time", "timestamp", "datetime", "date",
-        "date_time", "open_time"
-    },
-    "open": {"open", "o"},
-    "high": {"high", "h"},
-    "low": {"low", "l"},
-    "close": {"close", "c"},
-    "volume": {"volume", "vol", "tick_volume", "v"},
-}
+# =====================================================
+# TIMEFRAMES
+# =====================================================
 
 TIMEFRAMES = {
     "M1": timedelta(minutes=1),
@@ -45,24 +30,63 @@ TIMEFRAMES = {
 }
 
 
+# =====================================================
+# CSV CONFIGURATION
+# =====================================================
+
+REQUIRED_COLUMNS = {
+    "time",
+    "open",
+    "high",
+    "low",
+    "close",
+}
+
+COLUMN_ALIASES = {
+    "time": {
+        "time", "timestamp", "datetime",
+        "date", "date_time", "open_time"
+    },
+    "open": {"open", "o"},
+    "high": {"high", "h"},
+    "low": {"low", "l"},
+    "close": {"close", "c"},
+    "volume": {
+        "volume", "vol", "tick_volume", "v"
+    },
+}
+
+
+# =====================================================
+# EXCEPTIONS
+# =====================================================
+
 class MarketDataError(Exception):
-    """Base exception for market data errors."""
+    pass
 
 
 class DataValidationError(MarketDataError):
-    """Raised when market data contains invalid records."""
+    pass
 
+
+# =====================================================
+# CANDLE
+# =====================================================
 
 @dataclass(frozen=True)
 class Candle:
+
     time: datetime
+
     open: float
     high: float
     low: float
     close: float
+
     volume: float = 0.0
 
     def to_dict(self):
+
         return {
             "time": self.time.isoformat(),
             "open": self.open,
@@ -72,21 +96,45 @@ class Candle:
             "volume": self.volume,
         }
 
+    def to_chart_dict(self):
+
+        return {
+            "time": int(self.time.timestamp()),
+            "open": self.open,
+            "high": self.high,
+            "low": self.low,
+            "close": self.close,
+        }
+
+
+# =====================================================
+# DATA ISSUE
+# =====================================================
 
 @dataclass(frozen=True)
 class DataIssue:
+
     severity: str
     code: str
     message: str
     row: Optional[int] = None
 
 
+# =====================================================
+# MARKET DATA
+# =====================================================
+
 @dataclass
 class MarketData:
+
     candles: list[Candle]
+
     source: Optional[str] = None
+
     source_timezone: str = "UTC"
+
     timeframe: Optional[str] = None
+
     issues: list[DataIssue] = field(default_factory=list)
 
     def __len__(self):
@@ -95,43 +143,54 @@ class MarketData:
     def __iter__(self):
         return iter(self.candles)
 
+    def __getitem__(self, index):
+        return self.candles[index]
+
     @property
     def start_time(self):
+
         return self.candles[0].time if self.candles else None
 
     @property
     def end_time(self):
+
         return self.candles[-1].time if self.candles else None
 
     def to_dicts(self):
-        return [candle.to_dict() for candle in self.candles]
+
+        return [c.to_dict() for c in self.candles]
+
+    def to_chart_dicts(self):
+
+        return [c.to_chart_dict() for c in self.candles]
+
+    # =================================================
+    # GAP DETECTION
+    # =================================================
 
     def validate_gaps(self, timeframe=None):
-        """
-        Detect missing intervals.
 
-        This is an informational check, not an automatic error.
-        Markets may have legitimate session breaks and holidays.
-        """
         timeframe = timeframe or self.timeframe
 
         if timeframe not in TIMEFRAMES:
-            raise ValueError(
-                "A supported timeframe is required for gap detection."
-            )
+            raise ValueError("Supported timeframe is required.")
 
         if len(self.candles) < 2:
             return []
 
         interval = TIMEFRAMES[timeframe]
+
         gaps = []
 
         for previous, current in zip(
-            self.candles, self.candles[1:]
+            self.candles,
+            self.candles[1:]
         ):
+
             difference = current.time - previous.time
 
             if difference > interval:
+
                 missing = int(difference / interval) - 1
 
                 gaps.append({
@@ -142,24 +201,27 @@ class MarketData:
 
         return gaps
 
+    # =================================================
+    # RESAMPLING
+    # =================================================
+
     def resample(self, timeframe):
-        """
-        Aggregate candles into a larger timeframe.
 
-        Open  = first candle open
-        High  = maximum high
-        Low   = minimum low
-        Close = last candle close
-        Volume = sum of volumes
-
-        Buckets are aligned to UTC boundaries.
-        """
         if timeframe not in TIMEFRAMES:
             raise ValueError(
                 f"Unsupported timeframe: {timeframe}"
             )
 
+        if (
+            self.timeframe in TIMEFRAMES
+            and TIMEFRAMES[timeframe] < TIMEFRAMES[self.timeframe]
+        ):
+            raise ValueError(
+                "Cannot resample into a smaller timeframe."
+            )
+
         if not self.candles:
+
             return MarketData(
                 candles=[],
                 source=self.source,
@@ -167,20 +229,21 @@ class MarketData:
                 timeframe=timeframe,
             )
 
-        interval = TIMEFRAMES[timeframe]
         buckets = {}
 
         for candle in self.candles:
-            bucket_time = _bucket_start(candle.time, timeframe)
 
-            if bucket_time not in buckets:
-                buckets[bucket_time] = []
+            bucket_time = _bucket_start(
+                candle.time,
+                timeframe
+            )
 
-            buckets[bucket_time].append(candle)
+            buckets.setdefault(bucket_time, []).append(candle)
 
         result = []
 
         for bucket_time in sorted(buckets):
+
             group = buckets[bucket_time]
 
             result.append(
@@ -202,7 +265,12 @@ class MarketData:
         )
 
 
+# =====================================================
+# HEADER NORMALIZATION
+# =====================================================
+
 def _normalize_header(header):
+
     header = (
         header.strip()
         .lower()
@@ -211,214 +279,404 @@ def _normalize_header(header):
     )
 
     for canonical, aliases in COLUMN_ALIASES.items():
+
         if header in aliases:
             return canonical
 
     return header
 
 
+# =====================================================
+# TIME PARSING
+# =====================================================
+
 def _parse_time(value, source_timezone):
-    value = value.strip()
+
+    value = str(value).strip()
 
     if not value:
-        raise ValueError("Empty timestamp")
+        raise ValueError("Empty timestamp.")
 
+    # First: detect numeric Unix timestamps.
     try:
-        # Supports ISO-8601 timestamps and timezone offsets.
+        timestamp = float(value)
+
+        if not math.isfinite(timestamp):
+            raise ValueError("Invalid timestamp.")
+
+        absolute = abs(timestamp)
+
+        if absolute >= 1e17:
+            # Nanoseconds
+            timestamp /= 1_000_000_000
+
+        elif absolute >= 1e14:
+            # Microseconds
+            timestamp /= 1_000_000
+
+        elif absolute >= 1e11:
+            # Milliseconds
+            timestamp /= 1_000
+
+        # Otherwise: Seconds
+        return datetime.fromtimestamp(
+            timestamp,
+            tz=UTC
+        )
+
+    except ValueError:
+        pass
+
+    except (OverflowError, OSError):
+        raise ValueError(
+            f"Timestamp out of supported range: {value}"
+        )
+
+    # Second: ISO-8601 timestamps.
+    try:
+
         parsed = datetime.fromisoformat(
             value.replace("Z", "+00:00")
         )
-    except ValueError:
-        # Supports Unix timestamps in seconds.
-        try:
-            parsed = datetime.fromtimestamp(
-                float(value), tz=UTC
-            )
-        except (ValueError, OverflowError, OSError):
-            raise ValueError(
-                f"Invalid timestamp: {value}"
-            )
 
-    # Naive timestamps are interpreted using the
-    # explicitly supplied source timezone.
+    except ValueError:
+
+        raise ValueError(
+            f"Invalid timestamp: {value}"
+        )
+
     if parsed.tzinfo is None:
+
         parsed = parsed.replace(
             tzinfo=ZoneInfo(source_timezone)
         )
 
     return parsed.astimezone(UTC)
 
+    value = str(value).strip()
+
+    if not value:
+        raise ValueError("Empty timestamp.")
+
+    # ISO-8601
+    try:
+
+        parsed = datetime.fromisoformat(
+            value.replace("Z", "+00:00")
+        )
+
+        if parsed.tzinfo is None:
+
+            parsed = parsed.replace(
+                tzinfo=ZoneInfo(source_timezone)
+            )
+
+        return parsed.astimezone(UTC)
+
+    except ValueError:
+        pass
+
+    # Unix timestamp
+    try:
+
+        timestamp = float(value)
+
+        if not math.isfinite(timestamp):
+            raise ValueError("Invalid timestamp.")
+
+        absolute = abs(timestamp)
+
+        # Nanoseconds
+        if absolute >= 1e17:
+            timestamp /= 1_000_000_000
+
+        # Microseconds
+        elif absolute >= 1e14:
+            timestamp /= 1_000_000
+
+        # Milliseconds
+        elif absolute >= 1e11:
+            timestamp /= 1_000
+
+        return datetime.fromtimestamp(
+            timestamp,
+            tz=UTC
+        )
+
+    except (ValueError, OverflowError, OSError):
+
+        raise ValueError(
+            f"Invalid timestamp: {value}"
+        )
+
+
+# =====================================================
+# NUMBER PARSING
+# =====================================================
 
 def _parse_number(value, column):
+
     try:
         number = float(value)
+
     except (ValueError, TypeError):
+
         raise ValueError(
             f"Invalid numeric value in {column}: {value}"
         )
 
     if not math.isfinite(number):
+
         raise ValueError(
-            f"Non-finite numeric value in {column}"
+            f"Non-finite numeric value in {column}."
         )
 
     return number
 
 
-def _validate_candle(candle):
-    if candle.open <= 0 or candle.close <= 0:
-        return "Open and close must be greater than zero."
+# =====================================================
+# CANDLE VALIDATION
+# =====================================================
 
-    if candle.high <= 0 or candle.low <= 0:
-        return "High and low must be greater than zero."
+def _validate_candle(candle):
+
+    if min(
+        candle.open,
+        candle.high,
+        candle.low,
+        candle.close
+    ) <= 0:
+
+        return "OHLC prices must be greater than zero."
 
     if candle.high < candle.low:
+
         return "High cannot be lower than Low."
 
-    if candle.high < max(candle.open, candle.close):
+    if candle.high < max(
+        candle.open,
+        candle.close
+    ):
+
         return "High is below Open or Close."
 
-    if candle.low > min(candle.open, candle.close):
+    if candle.low > min(
+        candle.open,
+        candle.close
+    ):
+
         return "Low is above Open or Close."
 
     if candle.volume < 0:
+
         return "Volume cannot be negative."
 
     return None
 
 
+# =====================================================
+# TIMEFRAME BUCKETS
+# =====================================================
+
 def _bucket_start(timestamp, timeframe):
+
     if timeframe == "W1":
+
         start = timestamp.date() - timedelta(
             days=timestamp.weekday()
         )
+
         return datetime(
-            start.year, start.month, start.day,
+            start.year,
+            start.month,
+            start.day,
             tzinfo=UTC
         )
 
     if timeframe == "D1":
+
         return timestamp.replace(
-            hour=0, minute=0, second=0, microsecond=0
+            hour=0,
+            minute=0,
+            second=0,
+            microsecond=0
         )
 
-    seconds = int(TIMEFRAMES[timeframe].total_seconds())
+    seconds = int(
+        TIMEFRAMES[timeframe].total_seconds()
+    )
+
     epoch = int(timestamp.timestamp())
+
     bucket_epoch = (epoch // seconds) * seconds
 
-    return datetime.fromtimestamp(bucket_epoch, tz=UTC)
+    return datetime.fromtimestamp(
+        bucket_epoch,
+        tz=UTC
+    )
 
+
+# =====================================================
+# CSV LOADER
+# =====================================================
 
 def load_csv(
     file_path,
     source_timezone="UTC",
     timeframe=None,
     duplicate_policy="error",
+    invalid_row_policy="error",
 ):
-    """
-    Load and normalize an OHLCV CSV file.
-
-    duplicate_policy:
-        error = reject duplicate timestamps
-        first = keep first occurrence
-        last  = keep last occurrence
-
-    All resulting timestamps are timezone-aware UTC.
-    """
 
     path = Path(file_path)
 
     if not path.exists():
+
         raise FileNotFoundError(
             f"Market data file not found: {path}"
         )
 
     if not path.is_file():
+
         raise MarketDataError(
             f"Not a file: {path}"
         )
 
-    if duplicate_policy not in {"error", "first", "last"}:
-        raise ValueError("Invalid duplicate_policy")
+    if duplicate_policy not in {
+        "error", "first", "last"
+    }:
+
+        raise ValueError("Invalid duplicate_policy.")
+
+    if invalid_row_policy not in {
+        "error", "skip"
+    }:
+
+        raise ValueError("Invalid invalid_row_policy.")
 
     try:
         ZoneInfo(source_timezone)
+
     except Exception as exc:
+
         raise ValueError(
             f"Unknown source timezone: {source_timezone}"
         ) from exc
 
     if timeframe is not None and timeframe not in TIMEFRAMES:
-        raise ValueError(f"Unsupported timeframe: {timeframe}")
 
-    issues = []
+        raise ValueError(
+            f"Unsupported timeframe: {timeframe}"
+        )
+
     candles = []
 
+    issues = []
+
+    # =============================================
+    # READ CSV
+    # =============================================
+
     with path.open(
-        "r", encoding="utf-8-sig", newline=""
+        "r",
+        encoding="utf-8-sig",
+        newline=""
     ) as file:
 
         sample = file.read(4096)
+
         file.seek(0)
 
         try:
+
             dialect = csv.Sniffer().sniff(
-                sample, delimiters=",;\t"
+                sample,
+                delimiters=",;\t"
             )
+
         except csv.Error:
+
             dialect = csv.excel
 
-        reader = csv.DictReader(file, dialect=dialect)
+        reader = csv.DictReader(
+            file,
+            dialect=dialect
+        )
 
         if not reader.fieldnames:
-            raise MarketDataError("CSV has no header.")
 
-        normalized_headers = [
+            raise MarketDataError(
+                "CSV has no header."
+            )
+
+        normalized = [
             _normalize_header(name)
             for name in reader.fieldnames
         ]
 
-        if len(normalized_headers) != len(set(normalized_headers)):
+        if len(normalized) != len(set(normalized)):
+
             raise MarketDataError(
-                "CSV contains duplicate column names after normalization."
+                "Duplicate CSV columns detected."
             )
 
-        missing = REQUIRED_COLUMNS - set(normalized_headers)
+        missing = REQUIRED_COLUMNS - set(normalized)
 
         if missing:
+
             raise MarketDataError(
                 f"Missing required columns: {sorted(missing)}"
             )
 
-        # Map normalized names to original CSV names.
         column_map = dict(
-            zip(normalized_headers, reader.fieldnames)
+            zip(normalized, reader.fieldnames)
         )
 
-        for row_number, row in enumerate(reader, start=2):
+        # =========================================
+        # PARSE ROWS
+        # =========================================
+
+        for row_number, row in enumerate(
+            reader,
+            start=2
+        ):
+
             try:
-                timestamp = _parse_time(
-                    row[column_map["time"]],
-                    source_timezone,
-                )
 
                 candle = Candle(
-                    time=timestamp,
+
+                    time=_parse_time(
+                        row[column_map["time"]],
+                        source_timezone
+                    ),
+
                     open=_parse_number(
-                        row[column_map["open"]], "open"
+                        row[column_map["open"]],
+                        "open"
                     ),
+
                     high=_parse_number(
-                        row[column_map["high"]], "high"
+                        row[column_map["high"]],
+                        "high"
                     ),
+
                     low=_parse_number(
-                        row[column_map["low"]], "low"
+                        row[column_map["low"]],
+                        "low"
                     ),
+
                     close=_parse_number(
-                        row[column_map["close"]], "close"
+                        row[column_map["close"]],
+                        "close"
                     ),
+
                     volume=_parse_number(
-                        row[column_map["volume"]], "volume"
-                    ) if "volume" in column_map else 0.0,
+                        row[column_map["volume"]],
+                        "volume"
+                    ) if "volume" in column_map
+                    and row[column_map["volume"]] not in (None, "")
+                    else 0.0,
+
                 )
 
                 error = _validate_candle(candle)
@@ -429,6 +687,7 @@ def load_csv(
                 candles.append(candle)
 
             except (ValueError, TypeError, KeyError) as exc:
+
                 issues.append(
                     DataIssue(
                         severity="error",
@@ -438,25 +697,64 @@ def load_csv(
                     )
                 )
 
-    if not candles:
+    # =============================================
+    # INVALID ROW POLICY
+    # =============================================
+
+    errors = [
+        issue for issue in issues
+        if issue.severity == "error"
+    ]
+
+    if errors and invalid_row_policy == "error":
+
         raise DataValidationError(
-            "No valid candles were found in the CSV."
+            f"{len(errors)} invalid row(s). "
+            f"First error: {errors[0].message}"
         )
 
-    # Sort chronologically.
-    candles.sort(key=lambda candle: candle.time)
+    if errors and invalid_row_policy == "skip":
 
-    # Detect and handle duplicate timestamps.
-    deduplicated = []
+        issues = [
+            DataIssue(
+                severity="warning",
+                code=issue.code,
+                message=issue.message,
+                row=issue.row,
+            )
+            for issue in issues
+        ]
+
+    if not candles:
+
+        raise DataValidationError(
+            "No valid candles found."
+        )
+
+    # =============================================
+    # SORT CHRONOLOGICALLY
+    # =============================================
+
+    candles.sort(
+        key=lambda candle: candle.time
+    )
+
+    # =============================================
+    # DUPLICATE DETECTION
+    # =============================================
+
     seen = {}
 
     for candle in candles:
+
         if candle.time not in seen:
+
             seen[candle.time] = candle
-            deduplicated.append(candle)
+
             continue
 
         if duplicate_policy == "error":
+
             raise DataValidationError(
                 "Duplicate timestamp detected: "
                 f"{candle.time.isoformat()}"
@@ -469,34 +767,35 @@ def load_csv(
                 message=(
                     f"Duplicate timestamp: "
                     f"{candle.time.isoformat()}"
-                ),
+                )
             )
         )
 
         if duplicate_policy == "last":
+
             seen[candle.time] = candle
 
-    if duplicate_policy == "last":
-        deduplicated = sorted(
-            seen.values(), key=lambda candle: candle.time
+    if duplicate_policy in {"first", "last"}:
+
+        candles = sorted(
+            seen.values(),
+            key=lambda candle: candle.time
         )
 
-    if issues:
-        errors = [
-            issue for issue in issues
-            if issue.severity == "error"
-        ]
-
-        if errors:
-            raise DataValidationError(
-                f"{len(errors)} invalid CSV row(s). "
-                f"First error: {errors[0].message}"
-            )
+    # =============================================
+    # RETURN MARKET DATA
+    # =============================================
 
     return MarketData(
-        candles=deduplicated,
+
+        candles=candles,
+
         source=str(path.resolve()),
+
         source_timezone=source_timezone,
+
         timeframe=timeframe,
+
         issues=issues,
+
     )
