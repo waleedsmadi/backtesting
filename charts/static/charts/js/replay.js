@@ -18,8 +18,12 @@ const chart = LightweightCharts.createChart(chartElement, {
     },
 
     grid: {
-        vertLines: { color: "#1e293b" },
-        horzLines: { color: "#1e293b" }
+        vertLines: {
+            color: "#1e293b"
+        },
+        horzLines: {
+            color: "#1e293b"
+        }
     },
 
     rightPriceScale: {
@@ -61,9 +65,11 @@ const elements = {
 };
 
 
-// Update candle information
-function updateInformation() {
+// ==============================
+// CHART INFORMATION
+// ==============================
 
+function updateInformation() {
     const candle = candles[currentIndex - 1];
 
     if (!candle) {
@@ -80,13 +86,14 @@ function updateInformation() {
     document.getElementById("low").textContent = candle.low;
     document.getElementById("close").textContent = candle.close;
     document.getElementById("volume").textContent = candle.volume;
-
 }
 
 
-// Update replay interface
-function updateInterface() {
+// ==============================
+// INTERFACE UPDATE
+// ==============================
 
+function updateInterface() {
     elements.progress.value = currentIndex;
 
     elements.status.textContent =
@@ -99,12 +106,19 @@ function updateInterface() {
         currentIndex <= 0;
 
     updateInformation();
+
+    // Notify other chart components that replay position changed.
+    window.dispatchEvent(
+        new Event("replay:changed")
+    );
 }
 
 
-// Reveal the next candle
-function revealNext() {
+// ==============================
+// REPLAY CONTROLS
+// ==============================
 
+function revealNext() {
     if (currentIndex >= candles.length) {
         pause();
         return false;
@@ -124,12 +138,12 @@ function revealNext() {
 }
 
 
-// Move to previous candle
 function previousCandle() {
-
     pause();
 
-    if (currentIndex <= 0) return;
+    if (currentIndex <= 0) {
+        return;
+    }
 
     currentIndex--;
 
@@ -143,9 +157,7 @@ function previousCandle() {
 }
 
 
-// Reset replay
 function reset() {
-
     pause();
 
     currentIndex = 0;
@@ -156,49 +168,44 @@ function reset() {
 }
 
 
-// Start playback
 function play() {
+    if (timer !== null) {
+        return;
+    }
 
-    if (timer !== null) return;
-
-    if (currentIndex >= candles.length) return;
+    if (currentIndex >= candles.length) {
+        return;
+    }
 
     timer = setInterval(() => {
-
         const success = revealNext();
 
         if (!success) {
             pause();
         }
-
     }, Number(elements.speed.value));
-
 }
 
 
-// Pause playback
 function pause() {
-
     if (timer !== null) {
         clearInterval(timer);
         timer = null;
     }
-
 }
 
 
-// Change playback speed
-elements.speed.addEventListener("change", () => {
+// ==============================
+// EVENT LISTENERS
+// ==============================
 
+elements.speed.addEventListener("change", () => {
     if (timer !== null) {
         pause();
         play();
     }
-
 });
 
-
-// Connect buttons
 elements.next.addEventListener("click", revealNext);
 
 elements.previous.addEventListener("click", previousCandle);
@@ -210,9 +217,7 @@ elements.play.addEventListener("click", play);
 elements.pause.addEventListener("click", pause);
 
 
-// Manual timeline control
 elements.progress.addEventListener("input", () => {
-
     pause();
 
     currentIndex = Number(elements.progress.value);
@@ -224,23 +229,41 @@ elements.progress.addEventListener("input", () => {
     chart.timeScale().scrollToRealTime();
 
     updateInterface();
-
 });
 
 
-// Responsive chart
-window.addEventListener("resize", () => {
+// ==============================
+// RESPONSIVE CHART
+// ==============================
 
+window.addEventListener("resize", () => {
     chart.applyOptions({
         width: chartElement.clientWidth
     });
-
 });
 
 
-// Public interface for future backtesting engine
-window.candleReplay = {
+// ==============================
+// GLOBAL CHART CONTEXT
+// Used by other chart components
+// ==============================
 
+window.chartContext = {
+    chart,
+    candleSeries,
+    candles,
+
+    getCurrentIndex() {
+        return currentIndex;
+    }
+};
+
+
+// ==============================
+// PUBLIC REPLAY API
+// ==============================
+
+window.candleReplay = {
     revealNext,
     previousCandle,
     reset,
@@ -254,9 +277,11 @@ window.candleReplay = {
     getCandles() {
         return candles;
     }
-
 };
 
 
-// Initial state
+// ==============================
+// INITIALIZATION
+// ==============================
+
 updateInterface();
